@@ -8,11 +8,14 @@ Custom Hyprland 0.57+ Lua workspace layout that combines free-floating window ma
 
 | File | Responsibility |
 | --- | --- |
-| `conf/floating_layout.lua` | Registers the native `lua:floating` layout, auto-floats/retiles windows when entering/leaving floating workspaces, remembers per-app & per-window sizes, manages minimization (`special:minimized`), and persists state across reloads. |
-| `conf/floating_snap.lua` | Drag-to-snap engine, Top Snap Layouts bar, Snap Assist & smart auto-split, border-respecting floating maximize, `Super+J`/`Super+K` split controls, and Dwindle-style directional focus (`focus_in_direction`) & split movement (`move_in_direction`). |
-| `conf/keymaps.lua` | Binds layout toggling (`lua:floating` ↔ `scrolling`), directional focus/move, keyboard snapping, maximize/restore, minimize, and split controls. |
+| `conf/floating_layout.lua` | Registers the native `lua:floating` layout, cycles all 4 layouts (`dwindle`, `master`, `scrolling`, `lua:floating`), manages per-workspace layout overrides, auto-floats/retiles windows, remembers per-app & per-window sizes, manages minimization (`special:minimized` with origin tags & cursor-no-warp focus recovery), and persists state across reloads/reboots. |
+| `conf/floating_snap.lua` | Drag-to-snap engine, Top Snap Layouts bar, Snap Assist & smart auto-split, border- and titlebar-respecting floating maximize, `Super+J`/`Super+K` split controls, and Dwindle-style directional focus (`focus_in_direction`) & split movement (`move_in_direction`). |
+| `conf/titlebars.lua` | Loads `dshell-titlebars` (`~/.local/lib/omarchy-hyprland-titlebars/titlebars.so`) for floating window titlebars styled to match system dark/light colors and `dshell` fonts, with `hyprbars:no_bar = "csd"` for Chromium browsers, automatic fullscreen hiding, and toggle support from Settings. |
+| `conf/focus_policy.lua` | Dynamically switches `input.follow_mouse` (`hover` / `loose` / `click`) per layout type and detects snapped vs free-floating windows in floating mode. |
+| `conf/keymaps.lua` | Data-driven keybind registry exporting `~/.local/state/quickshell/hypr_keybinds_catalog.json` and applying user overrides from `conf/dshell-keybind-overrides.lua` (editable in Settings → Keyboard Shortcuts). |
+| `~/Projects/dshell-titlebars` | Patched fork of `omarchy-hyprland-titlebars` adding `FSMODE_FULLSCREEN` auto-hide, `hl.plugin.hyprbars.bar_height_for`, and `hl.plugin.hyprbars.set_button_fg`. |
 | `~/.config/quickshell/overlays/SnapOverlay.qml` | Visual snap preview, Top Snap Layouts bar (6 layouts), and Snap Assist picker over IPC (`quickshell ipc call snap ...`). |
-| `~/.local/state/quickshell/hypr_floating_state.lua` | Persistent runtime state (floating workspaces, auto-floated windows, remembered floating sizes, snapped slots, maximized windows, minimized stack). |
+| `~/.local/state/quickshell/hypr_floating_state.lua` | Persistent runtime state (per-workspace layouts, auto-floated windows, remembered floating sizes, snapped slots, maximized windows, minimized stack). |
 
 ---
 
@@ -21,11 +24,11 @@ Custom Hyprland 0.57+ Lua workspace layout that combines free-floating window ma
 ### Layout & Window State
 | Shortcut | Action |
 | --- | --- |
-| `Super + M` / `Super + Shift + M` | Toggle active workspace between **Floating** (`lua:floating`) and **Scrolling** (`scrolling`). |
+| `Super + ,` | Cycle active workspace through **Dwindle → Master → Scrolling → Floating** (`lua:floating`) with OSD feedback and reboot persistence. |
 | `Super + F` | Toggle border- & gap-respecting **Maximize** in `lua:floating` (restores original floating geometry when toggled off). |
 | `Super + Ctrl + F` | Explicitly unmaximize / restore floating window. |
 | `Super + Shift + F` | Toggle true fullscreen (hides bar & borders). |
-| `Super + H` | Minimize active window to `special:minimized`. |
+| `Super + H` | Minimize active window silently to `special:minimized` (tracks origin workspace tag for Dock restoration and returns focus without warping the cursor). |
 | `Super + Shift + H` | Restore most recently minimized window to the active workspace. |
 | `Super + V` | Toggle float, resize to `600×400`, and center window. |
 | `Super + =` / `Super + -` | Grow / shrink active window width (repeatable). |
@@ -134,6 +137,11 @@ Snap behavior is initialized from `settings.json` and can be updated live via Qu
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `floatingTitlebars` | `true` | Show theme-matched floating titlebars (`dshell-titlebars` plugin). |
+| `focusTiled` | `"hover"` | Pointer focus policy in Dwindle/Master/Scrolling workspaces (`"hover"`, `"loose"`, `"click"`). |
+| `focusFloatingTiled` | `"hover"` | Pointer focus policy over snapped windows in floating mode. |
+| `focusFloatingFree` | `"loose"` | Pointer focus policy over free (unsnapped) floating windows. |
+| `workspaceCount` | `5` | Number of workspaces (`1–10`) shown in the bar and per-workspace layout controls. |
 | `floatSnapEnabled` | `true` | Enable/disable drag-to-snap watcher. |
 | `floatSnapTopBar` | `true` | Show the 6-preset Top Snap Layouts bar when dragging to top center. |
 | `floatSnapDirectional` | `true` | Enable corner quarter zones and bottom-edge snapping. |

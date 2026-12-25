@@ -6,7 +6,7 @@ local S = {}
 
 local QUICKSHELL_SETTINGS = (os.getenv("HOME") or "") .. "/.config/quickshell/settings.json"
 
--- Live snap settings (initialized from settings.json and updated live via Quickshell SettingsCenter).
+-- Live snap settings (initialized from settings.json and updated live via Quickshell Control Center).
 local cfg = {
 	enabled = true,
 	top_bar = true,
@@ -157,8 +157,8 @@ local function get_monitor_metrics(mon)
 	if scale <= 0 then
 		scale = 1
 	end
-	local lw = mw / scale
-	local lh = mh / scale
+	local lw = math.floor((mw / scale) + 0.5)
+	local lh = math.floor((mh / scale) + 0.5)
 	local tr = tonumber(mon.transform) or 0
 	if tr % 2 == 1 then
 		lw, lh = lh, lw
@@ -171,15 +171,15 @@ local function get_monitor_metrics(mon)
 	return {
 		mon = mon,
 		name = tostring(mon.name or ""),
-		mx = math.floor(mx),
-		my = math.floor(my),
-		mw = math.floor(lw),
-		mh = math.floor(lh),
+		mx = math.floor(mx + 0.5),
+		my = math.floor(my + 0.5),
+		mw = lw,
+		mh = lh,
 		area = {
-			x = math.floor(mx + r_left),
-			y = math.floor(my + r_top),
-			w = math.floor(math.max(320, lw - r_left - r_right)),
-			h = math.floor(math.max(240, lh - r_top - r_bottom)),
+			x = math.floor(mx + r_left + 0.5),
+			y = math.floor(my + r_top + 0.5),
+			w = math.floor(math.max(320, lw - r_left - r_right) + 0.5),
+			h = math.floor(math.max(240, lh - r_top - r_bottom) + 0.5),
 		},
 	}
 end
@@ -274,11 +274,34 @@ local function slot_box(area, rx, ry, rw, rh, gap)
 	local pad_t = (ry > 0.001) and math.floor(seam / 2) or 0
 	local pad_b = (ry + rh < 0.999) and math.ceil(seam / 2) or 0
 
-	local bx = math.floor(ix + rx * iw) + pad_l + b
-	local by = math.floor(iy + ry * ih) + pad_t + b
-	local bw = math.max(200, math.floor(rw * iw) - pad_l - pad_r - b * 2)
-	local bh = math.max(160, math.floor(rh * ih) - pad_t - pad_b - b * 2)
+	local x1 = ix + math.floor(rx * iw + 0.5)
+	local x2 = ix + math.floor((rx + rw) * iw + 0.5)
+	local y1 = iy + math.floor(ry * ih + 0.5)
+	local y2 = iy + math.floor((ry + rh) * ih + 0.5)
+
+	local bx = x1 + pad_l + b
+	local by = y1 + pad_t + b
+	local bw = math.max(200, (x2 - x1) - pad_l - pad_r - b * 2)
+	local bh = math.max(160, (y2 - y1) - pad_t - pad_b - b * 2)
 	return { x = bx, y = by, w = bw, h = bh }
+end
+
+local function clamp_box_to_area(box, area, pad)
+	if not box or not area then
+		return box
+	end
+	local p = pad or 12
+	local max_w = math.max(320, area.w - p * 2)
+	local max_h = math.max(240, area.h - p * 2)
+	local w = math.floor(math.max(260, math.min(max_w, tonumber(box.w) or 800)))
+	local h = math.floor(math.max(200, math.min(max_h, tonumber(box.h) or 600)))
+	local min_x = area.x + p
+	local min_y = area.y + p
+	local max_x = math.max(min_x, area.x + area.w - w - p)
+	local max_y = math.max(min_y, area.y + area.h - h - p)
+	local x = math.floor(math.max(min_x, math.min(max_x, tonumber(box.x) or (area.x + math.floor((area.w - w) / 2)))))
+	local y = math.floor(math.max(min_y, math.min(max_y, tonumber(box.y) or (area.y + math.floor((area.h - h) / 2)))))
+	return { x = x, y = y, w = w, h = h }
 end
 
 local function box_roughly_matches(a, b, tol)
@@ -320,9 +343,9 @@ local function is_half_split_slot(slot)
 		return false
 	end
 	local rw, rh = slot[3], slot[4]
-	-- Vertical 50/50 or 67/33 splits, or horizontal 50/50 top/bottom splits
-	local vertical_two_way = math.abs(rh - 1.0) < 0.02 and (math.abs(rw - 0.5) < 0.02 or math.abs(rw - 0.667) < 0.02 or math.abs(rw - 0.333) < 0.02)
-	local horiz_two_way = math.abs(rw - 1.0) < 0.02 and math.abs(rh - 0.5) < 0.02
+	-- Vertical two-way splits (50/50, 67/33, or custom resized ratios) or horizontal top/bottom splits
+	local vertical_two_way = math.abs(rh - 1.0) < 0.03 and rw >= 0.20 and rw <= 0.80
+	local horiz_two_way = math.abs(rw - 1.0) < 0.03 and rh >= 0.20 and rh <= 0.80
 	return vertical_two_way or horiz_two_way
 end
 
@@ -366,34 +389,86 @@ function S.init(M, helpers)
 	local win_key = helpers.win_key
 	local get_window_by_key = helpers.get_window_by_key
 	local get_window_size = helpers.get_window_size
+	local set_window_floating = helpers.set_window_floating
+	local clear_manually_tiled = helpers.clear_manually_tiled or function() end
+	local mark_auto_floated = helpers.mark_auto_floated or function() end
 
 	load_settings_from_disk()
 
 	-- Per-window remembered pre-snap floating sizes { [win_key] = { w, h } }
 	local pre_snap_sizes = {}
 	-- Per-window tracked snapped split slot { [win_key] = { slot = {rx,ry,rw,rh}, box = {x,y,w,h} } }
+	-- Snapped windows live as compositor-tiled (`floating = false`) targets inside `lua:floating`'s
+	-- native `recalculate(ctx)` so apps (Spotifast, Electron, GTK, Qt) honor split bounds & F11/Super+F restore!
 	local snapped_slots = {}
 	-- Active top-bar snap layout template per workspace so newly opened windows fill remaining slots
 	-- { [ws_id] = { layout_idx = number, slots = { { rx, ry, rw, rh, win_key = string|nil }, ... } } }
 	local active_ws_layouts = {}
-	-- Per-window border-respecting floating maximize state
+	-- Per-window border-respecting floating maximize & F11 fullscreen restore state (for free-floating windows)
 	local maximized_windows = {}
 	local pre_max_geom = {}
+	local pre_fs_geom = {}
+	local pre_fs_was_max = {}
 	local last_float_geom = {}
 	local internal_fs_guard = {}
 	local settle_gen = {}
+	-- Exact drop box when a snapped (tiled) window is dragged into open space (Windows 11 Unsnap-on-Drag)
+	local pending_drop_boxes = {}
+	-- Real mouse button state & live split-divider dragging
+	local lmb_down = false
+	local rmb_down = false
+	local seam_drag = {
+		active = false,
+		ws = nil,
+		area = nil,
+		axis = nil,       -- "v" | "h"
+		orig_seam = nil,
+		last_seam = nil,
+		panes = nil,      -- { { key = string, orig_slot = {rx,ry,rw,rh}, side = "left"|"right"|"top"|"bottom" }, ... }
+	}
 	-- Monotonic tick counter to suppress false drag detection right after programmatic snap moves
 	local suppress_ticks = 0
 	local last_ipc_sig = ""
 	local overlay_visible = false
-	-- If dwell auto-commit snaps while the mouse button is still held, re-lock the box on button release
-	local pending_reapply = nil -- { key = string, box = table, ticks_left = number }
+	-- If dwell auto-commit snaps while the mouse button is still held, re-lock the slot on button release
+	local pending_reapply = nil -- { key = string, box = table, slot = table|nil, is_max = bool, ticks_left = number }
 
-	local prev = { key = nil, wx = 0, wy = 0, ww = 0, wh = 0, cx = 0, cy = 0, cur_moved = false }
+	local function trigger_recalc()
+		local ws = hl.get_active_workspace()
+		if not ws or not M.is_floating(ws.tiled_layout) then
+			return
+		end
+		pcall(function()
+			hl.dispatch(hl.dsp.layout("recalc"))
+		end)
+	end
+
+	local function strip_legacy_snap_tags(live_wins)
+		for _, w in pairs(live_wins or {}) do
+			local tags = w and w.tags
+			local to_remove = {}
+			if type(tags) == "table" then
+				for _, t in ipairs(tags) do
+					local ts = tostring(t)
+					if ts:sub(1, 6) == "fsnap_" then
+						to_remove[#to_remove + 1] = ts
+					end
+				end
+			end
+			for _, ts in ipairs(to_remove) do
+				pcall(function()
+					hl.dispatch(hl.dsp.window.tag({ action = "remove", tag = ts, window = w }))
+				end)
+			end
+		end
+	end
+
+	local prev = { key = nil, wx = 0, wy = 0, ww = 0, wh = 0, cx = 0, cy = 0, cur_moved = false, floating = true }
 	local drag = {
 		active = false,
 		win_key = nil,
 		prev_slot = nil,
+		started_from_snapped = false,
 		start_cx = 0,
 		start_cy = 0,
 		start_wx = 0,
@@ -413,8 +488,44 @@ function S.init(M, helpers)
 		return key ~= nil and snapped_slots[key] ~= nil
 	end
 
+	function M.get_snapped_slot(key)
+		local rec = key and snapped_slots[key]
+		return rec and rec.slot or nil
+	end
+
+	function M.update_snapped_slot_box(key, box)
+		local rec = key and snapped_slots[key]
+		if rec and box then
+			rec.box = { x = math.floor(box.x), y = math.floor(box.y), w = math.floor(box.w), h = math.floor(box.h) }
+		end
+	end
+
+	function M.is_unsnapping_drop(key)
+		return key ~= nil and pending_drop_boxes[key] ~= nil
+	end
+
+	function M.peek_pending_drop_box(key)
+		return key and pending_drop_boxes[key] or nil
+	end
+
+	function M.take_pending_drop_box(key)
+		if not key then
+			return nil
+		end
+		local b = pending_drop_boxes[key]
+		pending_drop_boxes[key] = nil
+		return b
+	end
+
 	function M.is_window_maximized(key)
-		return key ~= nil and maximized_windows[key] ~= nil
+		if not key then
+			return false
+		end
+		if maximized_windows[key] ~= nil then
+			return true
+		end
+		local w = get_window_by_key(key)
+		return w ~= nil and w.fullscreen == 1
 	end
 
 	local function is_super_down()
@@ -519,11 +630,11 @@ function S.init(M, helpers)
 		if not wb then
 			return nil
 		end
-		-- Check tracked slot first (use generous tolerance so Bar reserved-area changes during shell restarts don't drop tracked slots)
+		-- Check tracked slot first: compositor-tiled snapped windows are authoritative!
 		if key and snapped_slots[key] then
 			local rec = snapped_slots[key]
 			local live_box = rec.slot and slot_box(area, rec.slot[1], rec.slot[2], rec.slot[3], rec.slot[4], cfg.gap) or rec.box
-			if box_roughly_matches(wb, rec.box, 56) or box_roughly_matches(wb, live_box, 56) then
+			if not win.floating or box_roughly_matches(wb, rec.box, 56) or box_roughly_matches(wb, live_box, 56) then
 				return rec.slot, live_box
 			else
 				snapped_slots[key] = nil
@@ -661,10 +772,11 @@ function S.init(M, helpers)
 		return default_comp_slot
 	end
 
-	local function apply_box_to_window(win, box, record_presnap, focus_win, slot_meta, is_max, from_settle)
+	local function apply_box_to_window(win, box, record_presnap, focus_win, slot_meta, is_max, from_settle, opts)
 		if not win or not box then
 			return false
 		end
+		opts = opts or {}
 		local key = win_key(win)
 		if key then
 			if not from_settle then
@@ -674,38 +786,76 @@ function S.init(M, helpers)
 				maximized_windows[key] = nil
 				pre_max_geom[key] = nil
 			end
-			if record_presnap and not pre_snap_sizes[key] then
+			if record_presnap and not pre_snap_sizes[key] and win.floating then
 				local cw, ch = get_window_size(win)
-				if cw >= 200 and ch >= 150 then
+				if cw >= 360 and ch >= 260 then
 					pre_snap_sizes[key] = { w = cw, h = ch }
 				end
 			end
+			pending_drop_boxes[key] = nil
+		end
+
+		suppress_ticks = opts.suppress_ticks or 8
+
+		local adj_box = { x = math.floor(box.x), y = math.floor(box.y), w = math.floor(box.w), h = math.floor(box.h) }
+
+		if key and hl.plugin and hl.plugin.hyprbars and hl.plugin.hyprbars.bar_height_for then
+			local ok_bh, bh = pcall(hl.plugin.hyprbars.bar_height_for, key)
+			bh = (ok_bh and tonumber(bh)) or 0
+			if bh > 0 then
+				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
+				local go = get_hypr_gaps_out()
+				local b = get_hypr_border_size()
+				local min_top = math.floor(m.area.y + go.top + b + bh)
+				if adj_box.y < min_top then
+					local delta = min_top - adj_box.y
+					adj_box.y = min_top
+					adj_box.h = math.max(160, adj_box.h - delta)
+				end
+			end
+		end
+
+		-- Keep EVERY window on a `lua:floating` workspace genuinely `floating = true` (even when snapped!)
+		-- so z-order (`bring_to_top`) works naturally between snapped and free-floating windows without burial.
+		if key then
 			if slot_meta then
 				snapped_slots[key] = {
-					slot = slot_meta,
-					box = { x = math.floor(box.x), y = math.floor(box.y), w = math.floor(box.w), h = math.floor(box.h) },
+					slot = { slot_meta[1], slot_meta[2], slot_meta[3], slot_meta[4] },
+					box = { x = adj_box.x, y = adj_box.y, w = adj_box.w, h = adj_box.h },
 				}
 			elseif not is_max then
 				snapped_slots[key] = nil
 			end
-			if M._save_state then M._save_state() end
+			if not opts.skip_save and M._save_state then M._save_state() end
 		end
-		suppress_ticks = 8
-		if not win.floating then
+		if win.fullscreen == 1 then
 			pcall(function()
-				hl.dispatch(hl.dsp.window.float({ action = "set", window = win }))
+				hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = win }))
 			end)
+		end
+		if not win.floating then
+			if key then
+				clear_manually_tiled(key)
+				mark_auto_floated(key, true)
+			end
+			if set_window_floating then
+				set_window_floating(win, true)
+			else
+				pcall(function()
+					hl.dispatch(hl.dsp.window.float({ action = "set", window = win }))
+				end)
+			end
 		end
 		local ok = pcall(function()
 			hl.dispatch(hl.dsp.window.resize({
-				x = math.floor(box.w),
-				y = math.floor(box.h),
+				x = adj_box.w,
+				y = adj_box.h,
 				relative = false,
 				window = win,
 			}))
 			hl.dispatch(hl.dsp.window.move({
-				x = math.floor(box.x),
-				y = math.floor(box.y),
+				x = adj_box.x,
+				y = adj_box.y,
 				relative = false,
 				window = win,
 			}))
@@ -719,9 +869,12 @@ function S.init(M, helpers)
 
 	local function apply_box_with_settle(win, box, record_presnap, focus_win, slot_meta, is_max)
 		local key = win_key(win)
+		local was_tiled = (win and not win.floating)
 		local target_box = { x = math.floor(box.x), y = math.floor(box.y), w = math.floor(box.w), h = math.floor(box.h) }
 		local ok = apply_box_to_window(win, target_box, record_presnap, focus_win, slot_meta, is_max)
-		if ok and key then
+		-- Only re-apply at 45ms when transitioning out of tiled state (`was_tiled`); re-applying on an
+		-- already-floating window mid-flight interrupts Hyprland's Windows 11 `windowsMove` animation!
+		if ok and key and was_tiled then
 			local gen = settle_gen[key] or 0
 			hl.timer(function()
 				if settle_gen[key] ~= gen then
@@ -729,9 +882,9 @@ function S.init(M, helpers)
 				end
 				local fresh = get_window_by_key(key)
 				if fresh and fresh.mapped and workspace_is_floating(fresh.workspace) then
-					apply_box_to_window(fresh, target_box, false, false, slot_meta, is_max, true)
+					apply_box_to_window(fresh, target_box, false, false, slot_meta, is_max, true, { skip_save = true })
 				end
-			end, { timeout = 35, type = "oneshot" })
+			end, { timeout = 45, type = "oneshot" })
 		end
 		return ok
 	end
@@ -863,8 +1016,250 @@ function S.init(M, helpers)
 		end
 	end
 
-	function M.on_window_left_workspace(key)
+	function M.release_snap_window(key, win)
+		if not key then
+			return
+		end
+		snapped_slots[key] = nil
+		maximized_windows[key] = nil
+		pre_max_geom[key] = nil
+		pre_fs_geom[key] = nil
+		pre_fs_was_max[key] = nil
+		pre_snap_sizes[key] = nil
+		pending_drop_boxes[key] = nil
 		remove_key_from_ws_layouts(key)
+		if seam_drag.active then
+			seam_drag.active = false
+		end
+	end
+
+	function M.snapshot_workspace_snap_state(ws)
+		if not ws then
+			return nil
+		end
+		local wid = ws_layout_id(ws)
+		local snapped = {}
+		local floating_boxes = {}
+		local has_any = false
+		local wins = hl.get_workspace_windows(ws) or {}
+		for _, w in ipairs(wins) do
+			local k = win_key(w)
+			if k and w.mapped and not w.hidden then
+				local rec = snapped_slots[k]
+				if rec and rec.slot then
+					snapped[k] = {
+						slot = { rec.slot[1], rec.slot[2], rec.slot[3], rec.slot[4] },
+					}
+					has_any = true
+				elseif w.floating then
+					local wb = get_win_box(w)
+					if wb and wb.w >= 160 and wb.h >= 120 then
+						floating_boxes[k] = { x = wb.x, y = wb.y, w = wb.w, h = wb.h }
+						has_any = true
+					end
+				end
+			end
+		end
+		local ws_lay = nil
+		if wid and active_ws_layouts[wid] and type(active_ws_layouts[wid].slots) == "table" then
+			local slots_copy = {}
+			for i, sl in ipairs(active_ws_layouts[wid].slots) do
+				slots_copy[i] = { rx = sl.rx, ry = sl.ry, rw = sl.rw, rh = sl.rh, win_key = sl.win_key }
+			end
+			ws_lay = { layout_idx = active_ws_layouts[wid].layout_idx, slots = slots_copy }
+		end
+		if not has_any then
+			return nil
+		end
+		return {
+			snapped = snapped,
+			floating_boxes = floating_boxes,
+			ws_layout = ws_lay,
+		}
+	end
+
+	function M.restore_workspace_snap_state(ws, snap)
+		if not ws or type(snap) ~= "table" then
+			return false
+		end
+		local wid = ws_layout_id(ws)
+		local m = get_monitor_metrics(ws.monitor)
+		local area = m and m.area
+		if not area then
+			return false
+		end
+		local restored_snapped = 0
+		local restored_floating = 0
+		local wins = hl.get_workspace_windows(ws) or {}
+		local by_key = {}
+		for _, w in ipairs(wins) do
+			local k = win_key(w)
+			if k and w.mapped and not w.hidden then
+				by_key[k] = w
+			end
+		end
+
+		if type(snap.snapped) == "table" then
+			for k, rec in pairs(snap.snapped) do
+				local w = by_key[k]
+				if w and rec and rec.slot then
+					local sb = slot_box(area, rec.slot[1], rec.slot[2], rec.slot[3], rec.slot[4], cfg.gap)
+					apply_box_to_window(w, sb, false, false, rec.slot, false, false, { skip_recalc = true, skip_save = true })
+					restored_snapped = restored_snapped + 1
+				end
+			end
+		end
+
+		if wid and snap.ws_layout and type(snap.ws_layout.slots) == "table" then
+			local slots_copy = {}
+			for i, sl in ipairs(snap.ws_layout.slots) do
+				local occ = (sl.win_key and by_key[sl.win_key] and snapped_slots[sl.win_key]) and sl.win_key or nil
+				slots_copy[i] = { rx = sl.rx, ry = sl.ry, rw = sl.rw, rh = sl.rh, win_key = occ }
+			end
+			active_ws_layouts[wid] = { layout_idx = snap.ws_layout.layout_idx, slots = slots_copy }
+		end
+
+		if type(snap.floating_boxes) == "table" then
+			for k, fb in pairs(snap.floating_boxes) do
+				local w = by_key[k]
+				if w and not snapped_slots[k] and fb then
+					apply_box_to_window(w, fb, false, false, nil, false, false, { skip_recalc = true, skip_save = true })
+					restored_floating = restored_floating + 1
+				end
+			end
+		end
+
+		if restored_snapped > 0 then
+			trigger_recalc()
+		end
+		return (restored_snapped + restored_floating) > 0
+	end
+
+	-- Adapt/reflow sibling snapped windows on the workspace whenever a window's snap slot or layout changes,
+	-- so remaining snapped windows expand/contract to fill complementary slots without leaving dead gaps.
+	local function adapt_sibling_snapped_windows(ws, mon, moved_key, new_slot, layout_idx, chosen_slot_idx, comp_slot)
+		if not ws or not mon or not mon.area or not moved_key or not new_slot then
+			return false
+		end
+		local area = mon.area
+		local siblings = {}
+		local wins = hl.get_workspace_windows(ws) or {}
+		for _, w in ipairs(wins) do
+			local k = win_key(w)
+			if k and k ~= moved_key and w.mapped and not w.hidden
+				and (not w.fullscreen or w.fullscreen == 0)
+				and snapped_slots[k] and snapped_slots[k].slot then
+				local sl = snapped_slots[k].slot
+				siblings[#siblings + 1] = {
+					win = w,
+					key = k,
+					slot = sl,
+					cx = sl[1] + sl[3] * 0.5,
+					cy = sl[2] + sl[4] * 0.5,
+				}
+			end
+		end
+		if #siblings == 0 then
+			return false
+		end
+
+		-- Build candidate remaining slots for the new layout.
+		local rem_slots = {}
+		if layout_idx and SNAP_LAYOUTS[layout_idx] and type(SNAP_LAYOUTS[layout_idx].slots) == "table" then
+			for i, sl in ipairs(SNAP_LAYOUTS[layout_idx].slots) do
+				if i ~= chosen_slot_idx then
+					rem_slots[#rem_slots + 1] = { sl.rx, sl.ry, sl.rw, sl.rh }
+				end
+			end
+		elseif comp_slot then
+			if #siblings == 1 then
+				rem_slots[1] = { comp_slot[1], comp_slot[2], comp_slot[3], comp_slot[4] }
+			elseif #siblings >= 2 then
+				-- Split the complementary region into stacked or side-by-side panes to fit existing snapped siblings.
+				if comp_slot[3] >= comp_slot[4] then
+					local half_w = comp_slot[3] * 0.5
+					rem_slots[1] = { comp_slot[1], comp_slot[2], half_w, comp_slot[4] }
+					rem_slots[2] = { comp_slot[1] + half_w, comp_slot[2], comp_slot[3] - half_w, comp_slot[4] }
+				else
+					local half_h = comp_slot[4] * 0.5
+					rem_slots[1] = { comp_slot[1], comp_slot[2], comp_slot[3], half_h }
+					rem_slots[2] = { comp_slot[1], comp_slot[2] + half_h, comp_slot[3], comp_slot[4] - half_h }
+				end
+			end
+		end
+
+		if #rem_slots == 0 then
+			return false
+		end
+
+		-- Greedily assign each remaining slot to the spatially closest sibling snapped window.
+		local used = {}
+		local adapted = false
+		for _, target_sl in ipairs(rem_slots) do
+			local tcx = target_sl[1] + target_sl[3] * 0.5
+			local tcy = target_sl[2] + target_sl[4] * 0.5
+			local best_idx = nil
+			local best_dist = math.huge
+			for si, sib in ipairs(siblings) do
+				if not used[si] then
+					local dx = sib.cx - tcx
+					local dy = sib.cy - tcy
+					local d = dx * dx + dy * dy
+					if d < best_dist then
+						best_dist = d
+						best_idx = si
+					end
+				end
+			end
+			if best_idx then
+				used[best_idx] = true
+				local sib = siblings[best_idx]
+				local same = math.abs(sib.slot[1] - target_sl[1]) < 0.015
+					and math.abs(sib.slot[2] - target_sl[2]) < 0.015
+					and math.abs(sib.slot[3] - target_sl[3]) < 0.015
+					and math.abs(sib.slot[4] - target_sl[4]) < 0.015
+				if not same then
+					local sb = slot_box(area, target_sl[1], target_sl[2], target_sl[3], target_sl[4], cfg.gap)
+					apply_box_to_window(sib.win, sb, false, false, target_sl, false, false, { skip_recalc = true, skip_save = true })
+					adapted = true
+				end
+			end
+		end
+
+		if adapted then
+			trigger_recalc()
+			if M._save_state then M._save_state() end
+		end
+		return adapted
+	end
+
+	function M.clear_workspace_snap_state(ws)
+		if not ws then
+			return
+		end
+		local wid = ws_layout_id(ws)
+		if wid then
+			active_ws_layouts[wid] = nil
+		end
+		local wins = hl.get_workspace_windows(ws) or {}
+		for _, w in ipairs(wins) do
+			local k = win_key(w)
+			if k then
+				snapped_slots[k] = nil
+				maximized_windows[k] = nil
+				pre_max_geom[k] = nil
+				pre_snap_sizes[k] = nil
+				pending_drop_boxes[k] = nil
+			end
+		end
+		if seam_drag.active then
+			seam_drag.active = false
+		end
+		send_hide()
+	end
+
+	function M.on_window_left_workspace(key, win)
+		M.release_snap_window(key, win)
 	end
 
 	local function trigger_snap_assist(snapped_key, ws, m, slot, default_comp_slot)
@@ -999,6 +1394,17 @@ function S.init(M, helpers)
 			if has_slot(0.5, 0.5, 0.5, 0.5) and not has_slot(0.5, 0.0, 0.5, 0.5) then
 				return { 0.5, 0.0, 0.5, 0.5 }, nil, "Top-Right Quarter", "Fills remaining right pane"
 			end
+			-- Support arbitrary custom-resized left panes (e.g. 58/42 split)
+			for _, s in ipairs(occupied) do
+				if s[1] < 0.03 and s[4] > 0.95 and s[3] >= 0.20 and s[3] <= 0.80 then
+					local rem = { s[3], 0.0, 1.0 - s[3], 1.0 }
+					local rbox = slot_box(area, rem[1], rem[2], rem[3], rem[4], cfg.gap)
+					if not is_slot_occupied(ws, area, rbox, exclude_keys) then
+						local pct = math.floor((1.0 - s[3]) * 100 + 0.5)
+						return rem, s, string.format("Right (%d%%)", pct), "Fits beside custom left split"
+					end
+				end
+			end
 		elseif side == "left" then
 			if has_slot(0.667, 0.0, 0.333, 1.0) and not has_slot(0.0, 0.0, 0.667, 1.0) and not has_slot(0.333, 0.0, 0.334, 1.0) then
 				return { 0.0, 0.0, 0.667, 1.0 }, { 0.667, 0.0, 0.333, 1.0 }, "Left Two-Thirds (67%)", "Fits beside Right 33%"
@@ -1011,6 +1417,17 @@ function S.init(M, helpers)
 			end
 			if has_slot(0.0, 0.5, 0.5, 0.5) and not has_slot(0.0, 0.0, 0.5, 0.5) then
 				return { 0.0, 0.0, 0.5, 0.5 }, nil, "Top-Left Quarter", "Fills remaining left pane"
+			end
+			-- Support arbitrary custom-resized right panes
+			for _, s in ipairs(occupied) do
+				if (s[1] + s[3]) > 0.97 and s[4] > 0.95 and s[1] >= 0.20 and s[1] <= 0.80 then
+					local rem = { 0.0, 0.0, s[1], 1.0 }
+					local rbox = slot_box(area, rem[1], rem[2], rem[3], rem[4], cfg.gap)
+					if not is_slot_occupied(ws, area, rbox, exclude_keys) then
+						local pct = math.floor(s[1] * 100 + 0.5)
+						return rem, s, string.format("Left (%d%%)", pct), "Fits beside custom right split"
+					end
+				end
 			end
 		end
 		return nil
@@ -1313,6 +1730,7 @@ function S.init(M, helpers)
 			pre_max_geom[key] = nil
 			pre_snap_sizes[key] = nil
 			snapped_slots[key] = nil
+			restore = clamp_box_to_area(restore, a, 12)
 			suppress_ticks = 12
 			return apply_box_with_settle(win, restore, false, false, nil, false)
 		end
@@ -1325,9 +1743,11 @@ function S.init(M, helpers)
 		local wkey = drag.win_key
 		local cand = drag.candidate
 		local prev_slot = drag.prev_slot
+		local started_from_snapped = drag.started_from_snapped
 		drag.active = false
 		drag.win_key = nil
 		drag.prev_slot = nil
+		drag.started_from_snapped = false
 		drag.top_bar_open = false
 		drag.still_ticks = 0
 		drag.unsnapped_this_drag = false
@@ -1367,13 +1787,22 @@ function S.init(M, helpers)
 				end
 
 				suppress_ticks = 14
+				local adapted_siblings = false
 				if cand.is_max then
 					remove_key_from_ws_layouts(wkey)
 					apply_floating_maximize(win, true)
 				else
 					apply_box_to_window(win, target_box, true, false, slot_meta, false)
-					if cand.hl ~= nil and cand.hl >= 0 and cand.hs ~= nil and cand.hs >= 0 then
-						record_ws_snap_layout(target_ws or win.workspace, cand.mon, cand.hl + 1, cand.hs + 1, wkey)
+					local ws_for_adapt = target_ws or win.workspace
+					local lay_idx = (cand.hl ~= nil and cand.hl >= 0 and cand.hs ~= nil and cand.hs >= 0) and (cand.hl + 1) or nil
+					local sl_idx = lay_idx and (cand.hs + 1) or nil
+					if not swapped_other and slot_meta then
+						adapted_siblings = adapt_sibling_snapped_windows(
+							ws_for_adapt, cand.mon, wkey, slot_meta, lay_idx, sl_idx, cand.comp_slot
+						)
+					end
+					if lay_idx and sl_idx then
+						record_ws_snap_layout(ws_for_adapt, cand.mon, lay_idx, sl_idx, wkey)
 					end
 				end
 				if from_dwell then
@@ -1381,16 +1810,16 @@ function S.init(M, helpers)
 				else
 					pending_reapply = nil
 				end
-				-- Follow-up re-apply after drag teardown settles so Hyprland never nudges it back
+				-- Follow-up settle after Hyprland's dragEnd() completes
 				if not cand.is_max then
 					hl.timer(function()
 						local fresh = get_window_by_key(wkey)
 						if fresh and fresh.mapped and workspace_is_floating(fresh.workspace) then
-							apply_box_to_window(fresh, target_box, false, false, slot_meta, false)
+							apply_box_to_window(fresh, target_box, false, false, slot_meta, false, true)
 						end
-					end, { timeout = 35, type = "oneshot" })
+					end, { timeout = 45, type = "oneshot" })
 				end
-				if not cand.is_max and cand.slot and not swapped_other then
+				if not cand.is_max and cand.slot and not swapped_other and not adapted_siblings then
 					local ws = target_ws or win.workspace
 					local mon = cand.mon
 					local slot = cand.slot
@@ -1398,13 +1827,60 @@ function S.init(M, helpers)
 					send_hide()
 					hl.timer(function()
 						trigger_snap_assist(wkey, ws, mon, slot, comp_slot)
-					end, { timeout = 90, type = "oneshot" })
+					end, { timeout = 95, type = "oneshot" })
 					return
+				end
+			end
+		elseif started_from_snapped and wkey then
+			-- Dropped a previously-snapped (tiled) window in open space -> Windows 11 Unsnap-on-Drag!
+			-- Hyprland's dragEnd() may re-tile a drag that started on a tiled target; capture exact drop
+			-- box so recalculate(ctx) + follow-up timer keep it cleanly floating right where it was dropped.
+			local win = get_window_by_key(wkey)
+			if win and win.mapped and workspace_is_floating(win.workspace) then
+				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
+				local wb = get_win_box(win)
+				local orig = pre_snap_sizes[wkey]
+				local drop = wb
+				if orig and orig.w >= 360 and orig.h >= 260 and wb
+					and (math.abs(wb.w - orig.w) > 24 or math.abs(wb.h - orig.h) > 24) then
+					drop = {
+						x = wb.x + math.floor((wb.w - orig.w) / 2),
+						y = wb.y,
+						w = orig.w,
+						h = orig.h,
+					}
+				end
+				if drop then
+					drop = clamp_box_to_area(drop, m.area, 10)
+					snapped_slots[wkey] = nil
+					pre_snap_sizes[wkey] = nil
+					remove_key_from_ws_layouts(wkey)
+					pending_drop_boxes[wkey] = drop
+					if M._save_state then M._save_state() end
+					hl.timer(function()
+						local fresh = get_window_by_key(wkey)
+						local saved_drop = pending_drop_boxes[wkey]
+						if fresh and fresh.mapped and workspace_is_floating(fresh.workspace) and not snapped_slots[wkey] then
+							if not fresh.floating then
+								pending_drop_boxes[wkey] = nil
+								apply_box_to_window(fresh, saved_drop or drop, false, true, nil, false, true)
+							elseif saved_drop then
+								pending_drop_boxes[wkey] = nil
+								mark_auto_floated(wkey, true)
+								record_float_geom(fresh, false)
+							end
+						else
+							pending_drop_boxes[wkey] = nil
+						end
+					end, { timeout = 55, type = "oneshot" })
 				end
 			end
 		end
 		send_hide()
 	end
+
+	local FAST_POLL_MS = 20
+	local IDLE_POLL_MS = 160
 
 	local function update_dwell_and_maybe_commit(cand, is_still)
 		if not cand or not cand.box or not is_still then
@@ -1421,15 +1897,13 @@ function S.init(M, helpers)
 			return false
 		end
 		drag.dwell_ticks = drag.dwell_ticks + 1
-		if cfg.auto_commit_ms > 0 and (drag.dwell_ticks * 33) >= cfg.auto_commit_ms then
+		if cfg.auto_commit_ms > 0 and (drag.dwell_ticks * FAST_POLL_MS) >= cfg.auto_commit_ms then
 			finish_drag(true, true)
 			return true
 		end
 		return false
 	end
 
-	local FAST_POLL_MS = 33
-	local IDLE_POLL_MS = 200
 	local snap_timer = nil
 	local current_poll_ms = IDLE_POLL_MS
 	local idle_ticks = 0
@@ -1444,11 +1918,193 @@ function S.init(M, helpers)
 		end
 	end
 
+	local function collect_seam_panes(ws, area, axis, seam_val)
+		local panes = {}
+		local wins = list_workspace_candidates(ws, nil)
+		for _, w in ipairs(wins) do
+			local wk = win_key(w)
+			local sl = detect_window_slot(w, area)
+			if wk and sl and snapped_slots[wk] then
+				if axis == "v" then
+					if math.abs(sl[1] - seam_val) < 0.03 then
+						panes[#panes + 1] = { key = wk, orig_slot = { sl[1], sl[2], sl[3], sl[4] }, side = "right" }
+					elseif math.abs((sl[1] + sl[3]) - seam_val) < 0.03 then
+						panes[#panes + 1] = { key = wk, orig_slot = { sl[1], sl[2], sl[3], sl[4] }, side = "left" }
+					end
+				elseif axis == "h" then
+					if math.abs(sl[2] - seam_val) < 0.03 then
+						panes[#panes + 1] = { key = wk, orig_slot = { sl[1], sl[2], sl[3], sl[4] }, side = "bottom" }
+					elseif math.abs((sl[2] + sl[4]) - seam_val) < 0.03 then
+						panes[#panes + 1] = { key = wk, orig_slot = { sl[1], sl[2], sl[3], sl[4] }, side = "top" }
+					end
+				end
+			end
+		end
+		return panes
+	end
+
+	local function apply_seam_to_panes(area, axis, panes, new_seam, save_now)
+		local changed = false
+		for _, p in ipairs(panes or {}) do
+			local rec = snapped_slots[p.key]
+			if rec then
+				local os = p.orig_slot
+				local ns = nil
+				if axis == "v" then
+					if p.side == "right" then
+						local right_edge = os[1] + os[3]
+						if right_edge - new_seam >= 0.16 then
+							ns = { new_seam, os[2], right_edge - new_seam, os[4] }
+						end
+					elseif p.side == "left" then
+						if new_seam - os[1] >= 0.16 then
+							ns = { os[1], os[2], new_seam - os[1], os[4] }
+						end
+					end
+				elseif axis == "h" then
+					if p.side == "bottom" then
+						local bot_edge = os[2] + os[4]
+						if bot_edge - new_seam >= 0.16 then
+							ns = { os[1], new_seam, os[3], bot_edge - new_seam }
+						end
+					elseif p.side == "top" then
+						if new_seam - os[2] >= 0.16 then
+							ns = { os[1], os[2], os[3], new_seam - os[2] }
+						end
+					end
+				end
+				if ns then
+					rec.slot = ns
+					rec.box = slot_box(area, ns[1], ns[2], ns[3], ns[4], cfg.gap)
+					changed = true
+				end
+			end
+		end
+		if changed then
+			trigger_recalc()
+			if save_now and M._save_state then
+				M._save_state()
+			end
+		end
+		return changed
+	end
+
+	-- Find a shared inner split seam between snapped tiled windows (for Super+RMB or inner-divider drag)
+	local function start_seam_drag(ws, cx, cy, active_win, from_super_rmb)
+		if not ws or not cx or not cy or not workspace_is_floating(ws) then
+			return false
+		end
+		local m = get_monitor_metrics(ws.monitor)
+		local a = m.area
+		local go = get_hypr_gaps_out()
+		local ix = a.x + go.left
+		local iy = a.y + go.top
+		local iw = math.max(240, a.w - go.left - go.right)
+		local ih = math.max(180, a.h - go.top - go.bottom)
+
+		if from_super_rmb and active_win then
+			local ak = win_key(active_win)
+			local sl = ak and snapped_slots[ak] and snapped_slots[ak].slot or nil
+			if not sl then
+				return false
+			end
+			local axis, seam_val = nil, nil
+			if sl[3] < 0.95 then
+				axis = "v"
+				if sl[1] < 0.03 then
+					seam_val = sl[1] + sl[3]
+				elseif (sl[1] + sl[3]) > 0.97 then
+					seam_val = sl[1]
+				else
+					-- Middle column: pick whichever seam is closer to cursor
+					local left_px = ix + sl[1] * iw
+					local right_px = ix + (sl[1] + sl[3]) * iw
+					seam_val = (math.abs(cx - left_px) <= math.abs(cx - right_px)) and sl[1] or (sl[1] + sl[3])
+				end
+			elseif sl[4] < 0.95 then
+				axis = "h"
+				seam_val = (sl[2] < 0.03) and (sl[2] + sl[4]) or sl[2]
+			end
+			if axis and seam_val then
+				local panes = collect_seam_panes(ws, a, axis, seam_val)
+				if #panes >= 1 then
+					seam_drag.active = true
+					seam_drag.ws = ws
+					seam_drag.area = a
+					seam_drag.axis = axis
+					seam_drag.orig_seam = seam_val
+					seam_drag.last_seam = seam_val
+					seam_drag.panes = panes
+					return true
+				end
+			end
+			return false
+		end
+
+		-- Plain LMB: ONLY activate strictly within 8px of an INNER shared seam that has snapped panes on BOTH sides
+		-- (never triggers on outer screen edges or app bottom toolbars like Spotifast's Lyrics button!).
+		local tol = 8
+		local seen_v, seen_h = {}, {}
+		for _, w in ipairs(list_workspace_candidates(ws, nil)) do
+			local wk = win_key(w)
+			local rec = wk and snapped_slots[wk]
+			if rec and rec.slot then
+				local sl = rec.slot
+				if sl[1] > 0.05 and sl[1] < 0.95 then
+					local sx = ix + math.floor(sl[1] * iw + 0.5)
+					if math.abs(cx - sx) <= tol and not seen_v[sx] then
+						seen_v[sx] = true
+						local panes = collect_seam_panes(ws, a, "v", sl[1])
+						local has_l, has_r = false, false
+						for _, p in ipairs(panes) do
+							if p.side == "left" then has_l = true end
+							if p.side == "right" then has_r = true end
+						end
+						if has_l and has_r then
+							seam_drag.active = true
+							seam_drag.ws = ws
+							seam_drag.area = a
+							seam_drag.axis = "v"
+							seam_drag.orig_seam = sl[1]
+							seam_drag.last_seam = sl[1]
+							seam_drag.panes = panes
+							return true
+						end
+					end
+				end
+				if sl[2] > 0.05 and sl[2] < 0.95 then
+					local sy = iy + math.floor(sl[2] * ih + 0.5)
+					if math.abs(cy - sy) <= tol and not seen_h[sy] then
+						seen_h[sy] = true
+						local panes = collect_seam_panes(ws, a, "h", sl[2])
+						local has_t, has_b = false, false
+						for _, p in ipairs(panes) do
+							if p.side == "top" then has_t = true end
+							if p.side == "bottom" then has_b = true end
+						end
+						if has_t and has_b then
+							seam_drag.active = true
+							seam_drag.ws = ws
+							seam_drag.area = a
+							seam_drag.axis = "h"
+							seam_drag.orig_seam = sl[2]
+							seam_drag.last_seam = sl[2]
+							seam_drag.panes = panes
+							return true
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
 	local function poll_drag()
 		if not cfg.enabled then
 			if drag.active then
 				finish_drag(false)
 			end
+			seam_drag.active = false
 			set_poll_interval(IDLE_POLL_MS)
 			return
 		end
@@ -1456,9 +2112,39 @@ function S.init(M, helpers)
 		if pending_reapply then
 			idle_ticks = 0
 			set_poll_interval(FAST_POLL_MS)
-			pending_reapply.ticks_left = pending_reapply.ticks_left - 1
-			if pending_reapply.ticks_left <= 0 then
-				pending_reapply = nil
+			if not lmb_down then
+				pending_reapply.ticks_left = pending_reapply.ticks_left - 1
+				if pending_reapply.ticks_left <= 0 then
+					pending_reapply = nil
+				end
+			end
+		end
+
+		-- Live Windows 11 / Dwindle split-divider dragging
+		if seam_drag.active then
+			if not lmb_down and not rmb_down then
+				seam_drag.active = false
+				if M._save_state then M._save_state() end
+			else
+				local cur = hl.get_cursor_pos()
+				local cx, cy = get_vec2(cur)
+				if cx and cy and seam_drag.area then
+					local a = seam_drag.area
+					local go = get_hypr_gaps_out()
+					local ix = a.x + go.left
+					local iy = a.y + go.top
+					local iw = math.max(240, a.w - go.left - go.right)
+					local ih = math.max(180, a.h - go.top - go.bottom)
+					local raw = (seam_drag.axis == "v") and ((cx - ix) / iw) or ((cy - iy) / ih)
+					local clamped = math.max(0.22, math.min(0.78, raw))
+					if not seam_drag.last_seam or math.abs(clamped - seam_drag.last_seam) >= 0.004 then
+						seam_drag.last_seam = clamped
+						apply_seam_to_panes(a, seam_drag.axis, seam_drag.panes, clamped, false)
+					end
+				end
+				idle_ticks = 0
+				set_poll_interval(FAST_POLL_MS)
+				return
 			end
 		end
 
@@ -1473,7 +2159,7 @@ function S.init(M, helpers)
 
 		local win = hl.get_active_window()
 		local cur = hl.get_cursor_pos()
-		if not win or not cur or not win.mapped or not win.floating or (win.fullscreen and win.fullscreen ~= 0) then
+		if not win or not cur or not win.mapped or (win.fullscreen and win.fullscreen ~= 0) then
 			if drag.active then
 				finish_drag(false)
 			end
@@ -1504,16 +2190,20 @@ function S.init(M, helpers)
 
 		local cur_moved = false
 		local win_moved = false
-		if not drag.active then
+		local is_float = (win.floating == true)
+
+		if not drag.active and is_float then
 			if maximized_windows[key] then
 				local cur_m = get_monitor_metrics(win.workspace and win.workspace.monitor)
 				local live_max = maximized_box(cur_m.area)
 				if not box_roughly_matches({ x = wx, y = wy, w = ww, h = wh }, maximized_windows[key].box, 58)
 					and not box_roughly_matches({ x = wx, y = wy, w = ww, h = wh }, live_max, 58) then
-					maximized_windows[key] = nil
-					pre_max_geom[key] = nil
+					if lmb_down or rmb_down or is_super_down() then
+						maximized_windows[key] = nil
+						pre_max_geom[key] = nil
+					end
 				end
-			else
+			elseif not snapped_slots[key] then
 				record_float_geom(win)
 			end
 		end
@@ -1527,24 +2217,28 @@ function S.init(M, helpers)
 			win_moved = (math.abs(dx_w) + math.abs(dy_w)) >= 2
 			cur_moved = (math.abs(dx_c) + math.abs(dy_c)) >= 2
 
-			-- Manual resize detection: clear stale snap state if user resized a snapped window and remember new size!
-			if not drag.active and not same_size then
-				if snapped_slots[key] then
-					snapped_slots[key] = nil
-				end
+			-- Remember user-initiated manual resizes on free-floating windows
+			if not drag.active and is_float and not same_size and (lmb_down or rmb_down or is_super_down()) then
 				if maximized_windows[key] then
 					maximized_windows[key] = nil
 					pre_max_geom[key] = nil
 				end
-				record_float_geom(win, true)
+				if not snapped_slots[key] then
+					record_float_geom(win, true)
+				end
 			end
 
 			if not drag.active then
-				-- Detect drag start: floating window moves without resizing alongside pointer movement
-				if same_size and win_moved and (cur_moved or prev.cur_moved) then
+				-- Detect drag start:
+				-- 1. Free-floating window moves without resizing alongside pointer movement
+				-- 2. Snapped (tiled) window auto-floated by Hyprland's CDragStateController::updateDragWindow() during drag!
+				local tiled_drag_started = (prev.floating == false and is_float and (lmb_down or is_super_down()) and (cur_moved or win_moved))
+				local float_drag_started = (is_float and same_size and win_moved and (cur_moved or prev.cur_moved))
+				if float_drag_started or tiled_drag_started then
 					drag.active = true
 					drag.win_key = key
 					drag.prev_slot = snapped_slots[key]
+					drag.started_from_snapped = (snapped_slots[key] ~= nil) or tiled_drag_started
 					drag.start_cx = prev.cx
 					drag.start_cy = prev.cy
 					drag.start_wx = prev.wx
@@ -1563,19 +2257,20 @@ function S.init(M, helpers)
 				if drag.win_key ~= key then
 					finish_drag(false)
 				elseif drag.started_with_super and not is_super_down() then
-					-- SUPER+mouse drag ended as soon as SUPER was released!
 					finish_drag(true)
 				elseif win_moved then
 					drag.vx = drag.vx * 0.65 + dx_c * 0.35
 					drag.vy = drag.vy * 0.65 + dy_c * 0.35
 					drag.still_ticks = 0
 
-					-- Windows 11-style Unsnap-on-Drag with proportional cursor anchoring so the window stays under the pointer
+					-- Windows 11-style Unsnap-on-Drag with proportional cursor anchoring
 					local dist = math.abs(cx - drag.start_cx) + math.abs(cy - drag.start_cy)
-					if dist >= 28 then
+					if dist >= 24 then
 						snapped_slots[key] = nil
+						maximized_windows[key] = nil
+						pre_max_geom[key] = nil
 					end
-					if cfg.unsnap_on_drag and not drag.unsnapped_this_drag and pre_snap_sizes[key] and dist >= 28 then
+					if cfg.unsnap_on_drag and not drag.unsnapped_this_drag and pre_snap_sizes[key] and dist >= 24 then
 						local orig = pre_snap_sizes[key]
 						pre_snap_sizes[key] = nil
 						maximized_windows[key] = nil
@@ -1610,12 +2305,11 @@ function S.init(M, helpers)
 					-- Cursor moved while window stayed put -> drag button was already released!
 					finish_drag(true)
 				else
-					-- Both cursor and window stationary (holding over a snap zone or just released)
 					drag.still_ticks = drag.still_ticks + 1
 					drag.candidate = evaluate_drag_candidate(cx, cy)
 					send_preview(drag.candidate)
 					if not update_dwell_and_maybe_commit(drag.candidate, true) then
-						if drag.still_ticks >= 150 then
+						if not lmb_down and drag.still_ticks >= 150 then
 							finish_drag(drag.candidate ~= nil and drag.candidate.box ~= nil)
 						end
 					end
@@ -1625,13 +2319,12 @@ function S.init(M, helpers)
 			finish_drag(false)
 		end
 
-		-- Adaptive timer cadence: 33 ms while dragging or actively moving, 200 ms when idle
-		if drag.active or win_moved or cur_moved or pending_reapply then
+		if drag.active or lmb_down or rmb_down or win_moved or cur_moved or pending_reapply then
 			idle_ticks = 0
 			set_poll_interval(FAST_POLL_MS)
 		else
 			idle_ticks = idle_ticks + 1
-			if idle_ticks >= 15 then
+			if idle_ticks >= 18 then
 				set_poll_interval(IDLE_POLL_MS)
 			end
 		end
@@ -1644,12 +2337,52 @@ function S.init(M, helpers)
 		prev.cx = cx
 		prev.cy = cy
 		prev.cur_moved = cur_moved
+		prev.floating = is_float
 	end
 
 	snap_timer = hl.timer(poll_drag, { timeout = IDLE_POLL_MS, type = "repeat" })
 	snap_timer:set_enabled(false)
 
-	-- Non-consuming release observers for instant drop commit (covers both CSD titlebar drag and SUPER+mouse drag).
+	local function seed_prev_from_active()
+		local win = hl.get_active_window()
+		local cur = hl.get_cursor_pos()
+		if not win or not cur or not win.mapped then
+			return
+		end
+		local key = win_key(win)
+		local wx, wy = get_vec2(win.at)
+		local ww, wh = get_window_size(win)
+		local cx, cy = get_vec2(cur)
+		if key and wx and wy and cx and cy then
+			prev.key = key
+			prev.wx = wx
+			prev.wy = wy
+			prev.ww = ww
+			prev.wh = wh
+			prev.cx = cx
+			prev.cy = cy
+			prev.cur_moved = false
+			prev.floating = (win.floating == true)
+		end
+	end
+
+	local function on_lmb_press()
+		lmb_down = true
+		local ws = hl.get_active_workspace()
+		if not cfg.enabled or not workspace_is_floating(ws) then
+			return
+		end
+		idle_ticks = 0
+		set_poll_interval(FAST_POLL_MS)
+		seed_prev_from_active()
+		local cur = hl.get_cursor_pos()
+		local cx, cy = get_vec2(cur)
+		-- Only start divider drag if clicking strictly on the inner gap between two snapped panes
+		if not is_super_down() then
+			start_seam_drag(ws, cx, cy, hl.get_active_window(), false)
+		end
+	end
+
 	local function on_drag_release()
 		if drag.active then
 			finish_drag(true, false)
@@ -1661,14 +2394,48 @@ function S.init(M, helpers)
 				if fresh and fresh.mapped and workspace_is_floating(fresh.workspace) then
 					apply_box_to_window(fresh, pr.box, false, false, pr.slot, pr.is_max)
 				end
-			end, { timeout = 25, type = "oneshot" })
+			end, { timeout = 30, type = "oneshot" })
 		end
 	end
 
-	-- Intercept client-initiated maximize (e.g. double-clicking a CSD titlebar or clicking Maximize)
-	-- in `lua:floating` workspaces so Hyprland borders and outer gaps are always respected.
+	local function on_lmb_release()
+		lmb_down = false
+		if seam_drag.active then
+			seam_drag.active = false
+			if M._save_state then M._save_state() end
+			return
+		end
+		on_drag_release()
+	end
+
+	local function on_rmb_press()
+		rmb_down = true
+		local ws = hl.get_active_workspace()
+		if not cfg.enabled or not workspace_is_floating(ws) then
+			return
+		end
+		idle_ticks = 0
+		set_poll_interval(FAST_POLL_MS)
+		seed_prev_from_active()
+		if is_super_down() then
+			local cur = hl.get_cursor_pos()
+			local cx, cy = get_vec2(cur)
+			start_seam_drag(ws, cx, cy, hl.get_active_window(), true)
+		end
+	end
+
+	local function on_rmb_release()
+		rmb_down = false
+		if seam_drag.active then
+			seam_drag.active = false
+			if M._save_state then M._save_state() end
+		end
+	end
+
+	-- Preserve exact window geometry across F11 fullscreen and client-initiated maximize on BOTH
+	-- snapped (tiled) windows and free-floating windows!
 	hl.on("window.fullscreen", function(win)
-		if not win or not win.mapped or not win.floating then
+		if not win or not win.mapped then
 			return
 		end
 		if not workspace_is_floating(win.workspace) then
@@ -1678,7 +2445,57 @@ function S.init(M, helpers)
 		if not key or internal_fs_guard[key] then
 			return
 		end
-		-- Only handle FSMODE_MAXIMIZED (1); leave true fullscreen (2) untouched.
+
+		-- Snapped (compositor-tiled) windows: Hyprland natively manages maximize (fs=1) & fullscreen (fs=2)
+		-- and calls `recalculate(ctx)` on exit. Trigger one safety recalc on exit (fs=0) to guarantee exact restore.
+		if not win.floating then
+			if not win.fullscreen or win.fullscreen == 0 then
+				if snapped_slots[key] then
+					hl.timer(function()
+						local fresh = get_window_by_key(key)
+						if fresh and fresh.mapped and not fresh.floating and (not fresh.fullscreen or fresh.fullscreen == 0)
+							and workspace_is_floating(fresh.workspace) then
+							trigger_recalc()
+						end
+					end, { timeout = 30, type = "oneshot" })
+				end
+			end
+			return
+		end
+
+		-- Free-floating windows:
+		-- 1. True fullscreen (F11 / Super+Shift+F, fs == 2): snapshot prior floating/max state from last_float_geom
+		if win.fullscreen == 2 then
+			if maximized_windows[key] then
+				pre_fs_was_max[key] = true
+			elseif not pre_fs_geom[key] then
+				local saved = last_float_geom[key]
+				if saved and saved.w >= 260 and saved.h >= 200 then
+					pre_fs_geom[key] = { x = saved.x, y = saved.y, w = saved.w, h = saved.h }
+				end
+			end
+			return
+		end
+
+		-- 2. Exiting fullscreen (fs == 0): restore exact prior maximized or floating geometry (with settle for Electron/Chromium)
+		if not win.fullscreen or win.fullscreen == 0 then
+			if pre_fs_was_max[key] then
+				pre_fs_was_max[key] = nil
+				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
+				local target_box = maximized_box(m.area)
+				maximized_windows[key] = { box = target_box, mon = m.name }
+				apply_box_with_settle(win, target_box, false, false, nil, true)
+			elseif pre_fs_geom[key] then
+				local saved = pre_fs_geom[key]
+				pre_fs_geom[key] = nil
+				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
+				local target_box = clamp_box_to_area(saved, m.area, 12)
+				apply_box_with_settle(win, target_box, false, false, nil, false)
+			end
+			return
+		end
+
+		-- 3. Client-initiated maximize button on a free-floating window (fs == 1): convert to border/gap-respecting maximize
 		if win.fullscreen ~= 1 then
 			return
 		end
@@ -1694,15 +2511,17 @@ function S.init(M, helpers)
 		local want_max = (maximized_windows[key] == nil)
 		hl.timer(function()
 			local fresh = get_window_by_key(key)
-			if fresh and fresh.mapped and workspace_is_floating(fresh.workspace) then
+			if fresh and fresh.mapped and fresh.floating and workspace_is_floating(fresh.workspace) then
 				apply_floating_maximize(fresh, want_max)
 			end
 		end, { timeout = 10, type = "oneshot" })
 	end)
 
 	hl.on("window.active", function(win)
-		if win and win.mapped and win.floating and workspace_is_floating(win.workspace) then
-			record_float_geom(win)
+		if win and win.mapped and workspace_is_floating(win.workspace) then
+			if win.floating and (not win.fullscreen or win.fullscreen == 0) then
+				record_float_geom(win)
+			end
 			idle_ticks = 0
 			set_poll_interval(FAST_POLL_MS)
 		end
@@ -1716,6 +2535,21 @@ function S.init(M, helpers)
 		local key = win_key(target)
 		if not key then
 			return false
+		end
+		-- Snapped (compositor-tiled) window: use Hyprland's native maximized mode so Super+F toggle
+		-- respects borders/gaps AND restores the exact prior split slot via recalculate(ctx)!
+		if not target.floating then
+			pcall(function()
+				hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
+			end)
+			return true
+		end
+		-- If currently snapped to a split slot, remember that slot in pre_max_geom so unmaximize restores cleanly
+		if snapped_slots[key] and maximized_windows[key] == nil then
+			local sb = snapped_slots[key].box
+			if sb then
+				last_float_geom[key] = { x = sb.x, y = sb.y, w = sb.w, h = sb.h }
+			end
 		end
 		if target.fullscreen == 1 then
 			internal_fs_guard[key] = true
@@ -1733,6 +2567,12 @@ function S.init(M, helpers)
 			return false
 		end
 		local key = win_key(target)
+		if not target.floating then
+			pcall(function()
+				hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = want_max and "set" or "unset" }))
+			end)
+			return true
+		end
 		if key and target.fullscreen == 1 then
 			internal_fs_guard[key] = true
 			hl.timer(function() internal_fs_guard[key] = nil end, { timeout = 120, type = "oneshot" })
@@ -1742,13 +2582,33 @@ function S.init(M, helpers)
 		end
 		return apply_floating_maximize(target, want_max and true or false)
 	end
+
 	pcall(function()
-		hl.bind("mouse:272", on_drag_release, {
+		hl.bind("mouse:272", on_lmb_press, {
+			non_consuming = true,
+			ignore_mods = true,
+			transparent = true,
+			description = "Wake floating snap / inner divider drag on LMB press",
+		})
+		hl.bind("mouse:272", on_lmb_release, {
 			release = true,
 			non_consuming = true,
 			ignore_mods = true,
 			transparent = true,
-			description = "Commit floating snap on LMB release",
+			description = "Commit floating snap or split divider drag on LMB release",
+		})
+		hl.bind("mouse:273", on_rmb_press, {
+			non_consuming = true,
+			ignore_mods = true,
+			transparent = true,
+			description = "Start split divider drag on Super+RMB press",
+		})
+		hl.bind("mouse:273", on_rmb_release, {
+			release = true,
+			non_consuming = true,
+			ignore_mods = true,
+			transparent = true,
+			description = "Finish split divider drag on RMB release",
 		})
 	end)
 	pcall(function()
@@ -1767,6 +2627,137 @@ function S.init(M, helpers)
 			description = "Commit floating snap on Super release",
 		})
 	end)
+
+	-- Super + = / Super + - in lua:floating: resize shared split divider across adjacent snapped panes,
+	-- or adjust width smoothly for free-floating windows.
+	function M.resize_active_split(delta_ratio)
+		local win = hl.get_active_window()
+		if not win or not win.mapped or not workspace_is_floating(win.workspace) then
+			return false
+		end
+		if win.fullscreen and win.fullscreen ~= 0 then
+			return false
+		end
+		local key = win_key(win)
+		if not key or maximized_windows[key] then
+			return false
+		end
+		local ws = win.workspace
+		local m = get_monitor_metrics(ws and ws.monitor)
+		local a = m.area
+		local delta = tonumber(delta_ratio) or 0.04
+		local cur_slot = detect_window_slot(win, a)
+
+		if cur_slot then
+			local rx, ry, rw, rh = cur_slot[1], cur_slot[2], cur_slot[3], cur_slot[4]
+			if rw < 0.95 then
+				local old_seam, new_seam = nil, nil
+				if rx < 0.03 then
+					old_seam = rx + rw
+					new_seam = math.max(0.22, math.min(0.78, old_seam + delta))
+				elseif (rx + rw) > 0.97 then
+					old_seam = rx
+					new_seam = math.max(0.22, math.min(0.78, old_seam - delta))
+				else
+					old_seam = rx + rw
+					new_seam = math.max(rx + 0.18, math.min(0.84, old_seam + delta))
+				end
+				if old_seam and new_seam and math.abs(new_seam - old_seam) > 0.001 then
+					local panes = collect_seam_panes(ws, a, "v", old_seam)
+					return apply_seam_to_panes(a, "v", panes, new_seam, true)
+				end
+			elseif rh < 0.95 then
+				local old_seam, new_seam = nil, nil
+				if ry < 0.03 then
+					old_seam = ry + rh
+					new_seam = math.max(0.22, math.min(0.78, old_seam + delta))
+				elseif (ry + rh) > 0.97 then
+					old_seam = ry
+					new_seam = math.max(0.22, math.min(0.78, old_seam - delta))
+				end
+				if old_seam and new_seam and math.abs(new_seam - old_seam) > 0.001 then
+					local panes = collect_seam_panes(ws, a, "h", old_seam)
+					return apply_seam_to_panes(a, "h", panes, new_seam, true)
+				end
+			end
+			return false
+		end
+
+		-- Free-floating window: resize width cleanly and keep inside workspace area
+		local wb = get_win_box(win)
+		if not wb then
+			return false
+		end
+		local px_step = (delta >= 0) and 48 or -48
+		local nw = math.max(360, math.min(a.w - 24, wb.w + px_step))
+		local nx = wb.x - math.floor((nw - wb.w) / 2)
+		local target = clamp_box_to_area({ x = nx, y = wb.y, w = nw, h = wb.h }, a, 12)
+		apply_box_to_window(win, target, false, false, nil, false)
+		record_float_geom(win, true)
+		return true
+	end
+
+	-- Super + V in lua:floating: unsnap/unmaximize cleanly to a comfortable centered floating window
+	function M.unsnap_or_center(win)
+		local target = win or hl.get_active_window()
+		if not target or not target.mapped or not workspace_is_floating(target.workspace) then
+			return false
+		end
+		if target.fullscreen == 2 then
+			return false
+		end
+		local key = win_key(target)
+		if target.fullscreen == 1 then
+			pcall(function()
+				hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = target }))
+			end)
+		end
+		local m = get_monitor_metrics(target.workspace and target.workspace.monitor)
+		local a = m.area
+
+		local was_snapped_or_max = (not target.floating)
+			or (key and (snapped_slots[key] ~= nil or maximized_windows[key] ~= nil))
+		local orig = nil
+		if was_snapped_or_max then
+			orig = (key and pre_max_geom[key])
+				or (key and pre_snap_sizes[key])
+				or (key and last_float_geom[key])
+				or (M.get_remembered_size and M.get_remembered_size(target))
+		else
+			local wb = get_win_box(target)
+			if wb and wb.w >= 360 and wb.h >= 260 then
+				orig = wb
+			else
+				orig = (M.get_remembered_size and M.get_remembered_size(target))
+			end
+		end
+
+		local rw, rh
+		if orig and orig.w and orig.h and orig.w >= 360 and orig.h >= 260 then
+			rw = math.min(a.w - 40, math.floor(orig.w))
+			rh = math.min(a.h - 40, math.floor(orig.h))
+		else
+			rw = math.floor(math.max(520, math.min(a.w - 40, a.w * 0.68)))
+			rh = math.floor(math.max(380, math.min(a.h - 40, a.h * 0.72)))
+		end
+
+		if key then
+			pre_snap_sizes[key] = nil
+			pre_max_geom[key] = nil
+			maximized_windows[key] = nil
+			snapped_slots[key] = nil
+			pending_drop_boxes[key] = nil
+			remove_key_from_ws_layouts(key)
+		end
+
+		local centered = {
+			x = a.x + math.floor((a.w - rw) / 2),
+			y = a.y + math.floor((a.h - rh) / 2),
+			w = rw,
+			h = rh,
+		}
+		return apply_box_with_settle(target, centered, false, true, nil, false)
+	end
 
 	function M.sync_snap_watcher(ws, override_floating)
 		local is_float
@@ -1894,6 +2885,50 @@ function S.init(M, helpers)
 		return true
 	end
 
+	function M.try_claim_layout_slot_for_target(win, area)
+		if not cfg.enabled or not win or not win.mapped or win.hidden or win.pinned then
+			return nil
+		end
+		if win.fullscreen and win.fullscreen ~= 0 then
+			return nil
+		end
+		local ws = win.workspace
+		if not ws or not workspace_is_floating(ws) then
+			return nil
+		end
+		local key = win_key(win)
+		if not key or snapped_slots[key] or maximized_windows[key] then
+			return nil
+		end
+		local wb = get_win_box(win)
+		if wb and wb.w > 0 and wb.h > 0 and wb.w < 260 and wb.h < 200 then
+			return nil
+		end
+		local rec = prune_ws_layout(ws)
+		if not rec then
+			return nil
+		end
+		local m = get_monitor_metrics(ws.monitor)
+		local check_area = area or m.area
+		for _, sl in ipairs(rec.slots) do
+			if not sl.win_key then
+				local sb = slot_box(m.area, sl.rx, sl.ry, sl.rw, sl.rh, cfg.gap)
+				if not is_slot_occupied(ws, check_area, sb, { [key] = true }) then
+					local slot_vec = { sl.rx, sl.ry, sl.rw, sl.rh }
+					sl.win_key = key
+					snapped_slots[key] = { slot = slot_vec, box = sb }
+					clear_manually_tiled(key)
+					mark_auto_floated(key, false)
+					prune_ws_layout(ws)
+					if M._save_state then M._save_state() end
+					return slot_vec
+				end
+			end
+		end
+		prune_ws_layout(ws)
+		return nil
+	end
+
 	local NAMED_ZONES = {
 		left    = { 0.0,   0.0, 0.5,   1.0, comp = { 0.5, 0.0, 0.5, 1.0 } },
 		right   = { 0.5,   0.0, 0.5,   1.0, comp = { 0.0, 0.0, 0.5, 1.0 } },
@@ -1930,24 +2965,31 @@ function S.init(M, helpers)
 		local exclude = key and { [key] = true } or nil
 
 		local function do_unsnap()
+			if win.fullscreen == 1 then
+				return M.set_maximized(false, win)
+			end
 			if key and maximized_windows[key] then
 				return apply_floating_maximize(win, false)
 			end
 			local orig = (key and pre_snap_sizes[key])
 				or (key and last_float_geom[key])
 				or (M.get_remembered_size and M.get_remembered_size(win))
-			if orig and orig.w and orig.h then
-				if key then
-					pre_snap_sizes[key] = nil
-					snapped_slots[key] = nil
-				end
-				local rw = math.min(a.w - 40, math.max(240, math.floor(orig.w)))
-				local rh = math.min(a.h - 40, math.max(180, math.floor(orig.h)))
-				local bx = a.x + math.floor((a.w - rw) / 2)
-				local by = a.y + math.floor((a.h - rh) / 2)
-				return apply_box_to_window(win, { x = bx, y = by, w = rw, h = rh }, false, false, nil, false)
+			if key then
+				pre_snap_sizes[key] = nil
+				snapped_slots[key] = nil
+				remove_key_from_ws_layouts(key)
 			end
-			return false
+			local rw, rh
+			if orig and orig.w and orig.h and orig.w >= 360 and orig.h >= 260 then
+				rw = math.min(a.w - 40, math.floor(orig.w))
+				rh = math.min(a.h - 40, math.floor(orig.h))
+			else
+				rw = math.floor(math.max(520, math.min(a.w - 40, a.w * 0.68)))
+				rh = math.floor(math.max(380, math.min(a.h - 40, a.h * 0.72)))
+			end
+			local bx = a.x + math.floor((a.w - rw) / 2)
+			local by = a.y + math.floor((a.h - rh) / 2)
+			return apply_box_with_settle(win, { x = bx, y = by, w = rw, h = rh }, false, false, nil, false)
 		end
 
 		if z == "unsnap" then
@@ -1955,46 +2997,48 @@ function S.init(M, helpers)
 		end
 
 		if z == "max" then
-			return apply_floating_maximize(win, true)
+			return M.set_maximized(true, win)
 		end
 
 		local cur_slot = detect_window_slot(win, a)
-		local is_maxed = key and maximized_windows[key] ~= nil
+		local is_maxed = (win.fullscreen == 1) or (key and maximized_windows[key] ~= nil)
+		local is_left_full = cur_slot ~= nil and cur_slot[1] < 0.03 and cur_slot[4] > 0.95 and cur_slot[3] < 0.95
+		local is_right_full = cur_slot ~= nil and (cur_slot[1] + cur_slot[3]) > 0.97 and cur_slot[4] > 0.95 and cur_slot[3] < 0.95
 
 		-- Stateful directional keyboard snapping (Left/Right/Up/Down combine into corners, unsnap in between, & cycle widths)
 		if z == "up" then
-			if slot_matches(cur_slot, 0.0, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.667, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.333, 1.0) then
+			if is_left_full then
 				z = "tl"
-			elseif slot_matches(cur_slot, 0.5, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.667, 0.0, 0.333, 1.0) then
+			elseif is_right_full then
 				z = "tr"
 			elseif slot_matches(cur_slot, 0.0, 0.5, 0.5, 0.5) then
 				z = "left"
 			elseif slot_matches(cur_slot, 0.5, 0.5, 0.5, 0.5) then
 				z = "right"
-			elseif slot_matches(cur_slot, 0.0, 0.5, 1.0, 0.5) then
+			elseif cur_slot and cur_slot[3] > 0.95 and cur_slot[2] > 0.15 and cur_slot[4] < 0.95 then
 				return do_unsnap()
 			else
-				return apply_floating_maximize(win, true)
+				return M.set_maximized(true, win)
 			end
 		elseif z == "down" then
 			if is_maxed then
-				return apply_floating_maximize(win, false)
+				return M.set_maximized(false, win)
 			elseif slot_matches(cur_slot, 0.0, 0.0, 0.5, 0.5) then
 				z = "left"
 			elseif slot_matches(cur_slot, 0.5, 0.0, 0.5, 0.5) then
 				z = "right"
-			elseif slot_matches(cur_slot, 0.0, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.667, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.333, 1.0) then
+			elseif is_left_full then
 				z = "bl"
-			elseif slot_matches(cur_slot, 0.5, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.667, 0.0, 0.333, 1.0) then
+			elseif is_right_full then
 				z = "br"
-			elseif slot_matches(cur_slot, 0.0, 0.0, 1.0, 0.5) or slot_matches(cur_slot, 0.0, 0.5, 1.0, 0.5)
+			elseif (cur_slot and cur_slot[3] > 0.95 and cur_slot[4] < 0.95)
 				or slot_matches(cur_slot, 0.0, 0.5, 0.5, 0.5) or slot_matches(cur_slot, 0.5, 0.5, 0.5, 0.5) then
 				return do_unsnap()
 			else
 				z = "bottom"
 			end
 		elseif z == "left" then
-			if slot_matches(cur_slot, 0.5, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.667, 0.0, 0.333, 1.0) then
+			if is_right_full then
 				return do_unsnap()
 			elseif slot_matches(cur_slot, 0.5, 0.0, 0.5, 0.5) then
 				z = "tl"
@@ -2004,7 +3048,7 @@ function S.init(M, helpers)
 				z = "left23"
 			elseif slot_matches(cur_slot, 0.0, 0.0, 0.667, 1.0) then
 				z = "col1"
-			elseif slot_matches(cur_slot, 0.0, 0.0, 0.333, 1.0) then
+			elseif is_left_full then
 				z = "left"
 			else
 				local rem_slot, rem_comp = find_remaining_side_slot(ws, a, "left", exclude)
@@ -2020,7 +3064,7 @@ function S.init(M, helpers)
 				elseif cfg.side_mode == "columns" then z = "col1" end
 			end
 		elseif z == "right" then
-			if slot_matches(cur_slot, 0.0, 0.0, 0.5, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.667, 1.0) or slot_matches(cur_slot, 0.0, 0.0, 0.333, 1.0) then
+			if is_left_full then
 				return do_unsnap()
 			elseif slot_matches(cur_slot, 0.0, 0.0, 0.5, 0.5) then
 				z = "tr"
@@ -2028,7 +3072,7 @@ function S.init(M, helpers)
 				z = "br"
 			elseif slot_matches(cur_slot, 0.5, 0.0, 0.5, 1.0) then
 				z = "right13"
-			elseif slot_matches(cur_slot, 0.667, 0.0, 0.333, 1.0) then
+			elseif is_right_full then
 				z = "right"
 			else
 				local rem_slot, rem_comp = find_remaining_side_slot(ws, a, "right", exclude)
@@ -2813,6 +3857,21 @@ function S.init(M, helpers)
 				end
 			end
 		end
+		-- Keep restored snapped windows floating (`floating = true`, matching `apply_box_to_window`)
+		-- without moving windows at module load (before decorations.lua & dshell-overrides.lua run).
+		strip_legacy_snap_tags(live_wins)
+		for k, rec in pairs(snapped_slots) do
+			local win = live_wins[k]
+			if win and win.mapped and workspace_is_floating(win.workspace) and rec.slot
+				and (not win.fullscreen or win.fullscreen == 0) then
+				clear_manually_tiled(k)
+				mark_auto_floated(k, true)
+			end
+		end
+	end
+
+	function M.reload_snap_settings()
+		load_settings_from_disk()
 	end
 
 	function M._resync_snap_after_shell_restart()
@@ -2821,23 +3880,28 @@ function S.init(M, helpers)
 		last_ipc_sig = ""
 		pending_reapply = nil
 		suppress_ticks = 0
+		lmb_down = false
+		rmb_down = false
+		seam_drag.active = false
 		if drag.active then
 			drag.active = false
 			drag.win_key = nil
+			drag.started_from_snapped = false
 			drag.top_bar_open = false
 			drag.candidate = nil
 		end
 		prev.key = nil
 		load_settings_from_disk()
-		-- Re-align tracked snapped/maximized windows against the restored Bar reserved area
+		-- Gently realign snapped/maximized windows ONLY if their geometry actually drifted (e.g. bar height changed)
 		for k, rec in pairs(snapped_slots) do
 			local win = get_window_by_key(k)
-			if win and win.mapped and win.floating and workspace_is_floating(win.workspace) and rec.slot then
+			if win and win.mapped and win.floating and (not win.fullscreen or win.fullscreen == 0)
+				and workspace_is_floating(win.workspace) and rec.slot then
 				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
 				local target_box = slot_box(m.area, rec.slot[1], rec.slot[2], rec.slot[3], rec.slot[4], cfg.gap)
 				local wb = get_win_box(win)
-				if wb and not box_roughly_matches(wb, target_box, 6) and box_roughly_matches(wb, target_box, 64) then
-					apply_box_to_window(win, target_box, false, false, rec.slot, false)
+				if wb and not box_roughly_matches(wb, target_box, 6) and box_roughly_matches(wb, target_box, 72) then
+					apply_box_to_window(win, target_box, false, false, rec.slot, false, true, { skip_save = true })
 				else
 					rec.box = target_box
 				end
@@ -2849,8 +3913,8 @@ function S.init(M, helpers)
 				local m = get_monitor_metrics(win.workspace and win.workspace.monitor)
 				local target_box = maximized_box(m.area)
 				local wb = get_win_box(win)
-				if wb and not box_roughly_matches(wb, target_box, 6) and box_roughly_matches(wb, target_box, 64) then
-					apply_box_to_window(win, target_box, false, false, nil, true)
+				if wb and not box_roughly_matches(wb, target_box, 6) and box_roughly_matches(wb, target_box, 72) then
+					apply_box_to_window(win, target_box, false, false, nil, true, true, { skip_save = true })
 				else
 					rec.box = target_box
 				end
@@ -2865,9 +3929,13 @@ function S.init(M, helpers)
 			snapped_slots[key] = nil
 			maximized_windows[key] = nil
 			pre_max_geom[key] = nil
+			pre_fs_geom[key] = nil
+			pre_fs_was_max[key] = nil
 			last_float_geom[key] = nil
 			internal_fs_guard[key] = nil
 			settle_gen[key] = nil
+			pending_drop_boxes[key] = nil
+			seam_drag.active = false
 			remove_key_from_ws_layouts(key)
 			if drag.active and drag.win_key == key then
 				finish_drag(false)

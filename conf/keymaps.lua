@@ -423,7 +423,7 @@ reg({
 	id = "window_minimize",
 	category = "Window Management",
 	label = "Minimize Active Window",
-	combo = mod .. " + H",
+	combo = mod .. " + M",
 	handler = function()
 		if floating_layout.minimize_window then
 			floating_layout.minimize_window()
@@ -748,5 +748,9 @@ reg({
 	end,
 	opts = { description = "Next column / workspace" },
 })
+
+hl.define_submap("dshell_key_capture", function()
+	hl.bind("CTRL + ALT + Escape", hl.dsp.submap("reset"))
+end)
 
 pcall(export_catalog)

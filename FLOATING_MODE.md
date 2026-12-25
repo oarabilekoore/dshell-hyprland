@@ -28,7 +28,7 @@ Custom Hyprland 0.57+ Lua workspace layout that combines free-floating window ma
 | `Super + F` | Toggle border- & gap-respecting **Maximize** in `lua:floating` (restores original floating geometry when toggled off). |
 | `Super + Ctrl + F` | Explicitly unmaximize / restore floating window. |
 | `Super + Shift + F` | Toggle true fullscreen (hides bar & borders). |
-| `Super + H` | Minimize active window silently to `special:minimized` (tracks origin workspace tag for Dock restoration and returns focus without warping the cursor). |
+| `Super + M` | Minimize active window silently to `special:minimized` (tracks origin workspace tag for Dock restoration and returns focus without warping the cursor). |
 | `Super + Shift + H` | Restore most recently minimized window to the active workspace. |
 | `Super + V` | Toggle float, resize to `600×400`, and center window. |
 | `Super + =` / `Super + -` | Grow / shrink active window width (repeatable). |

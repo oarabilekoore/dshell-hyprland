@@ -4,7 +4,8 @@ local rep_lock = { repeating = true, locked = true }
 local lock_only = { locked = true }
 local lock_any_mod = { locked = true, ignore_mods = true }
 local lock_watch = { release = true, non_consuming = true, locked = true, ignore_mods = true }
-local lock_cmd = "timeout 3 quickshell ipc call lockscreen lock || pidof hyprlock || hyprlock"
+local lock_cmd =
+	"sh -c 'timeout 3 quickshell ipc call lockscreen lock || [ \"$(timeout 1 quickshell ipc call lockscreen isLocked 2>/dev/null)\" = \"true\" ] || pidof hyprlock >/dev/null || exec hyprlock --immediate-render'"
 
 -- Remember expanded scrolling columns per window, not globally.
 -- This state lasts for the current Hyprland session.
@@ -623,6 +624,9 @@ reg({ id = "shell_colorpicker", category = "Shell & Overlays", label = "Color Pi
 reg({ id = "shell_phone_connect", category = "Shell & Overlays", label = "Phone Connect", combo = mod .. " + backslash", cmd = "~/.config/hypr/scripts/phone_connect.sh" })
 reg({ id = "shell_lock", category = "Shell & Overlays", label = "Lock Screen", combo = mod .. " + L", cmd = lock_cmd })
 reg({ id = "shell_screenshot", category = "Shell & Overlays", label = "Smart Screenshot", combo = "Print", cmd = "quickshell ipc call capture toggle smart" })
+reg({ id = "shell_dictation_toggle", category = "Shell & Overlays", label = "Voice Dictation (Toggle)", combo = mod .. " + SHIFT + V", cmd = "quickshell ipc call dictation toggle" })
+reg({ id = "shell_dictation_hold", category = "Shell & Overlays", label = "Voice Dictation (Hold to Talk)", combo = mod .. " + ALT + V", cmd = "quickshell ipc call dictation holdStart" })
+hl.bind(mod .. " + ALT + V", hl.dsp.exec_cmd("quickshell ipc call dictation holdStop"), { release = true, description = "Release push-to-talk voice dictation" })
 reg({
 	id = "shell_restart",
 	category = "Shell & Overlays",

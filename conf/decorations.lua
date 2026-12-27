@@ -8,7 +8,7 @@ hl.config({
 		gaps_in = 5,
 		gaps_out = 11,
 		border_size = 1,
-		layout = "dwindle",
+		layout = "lua:floating",
 		resize_on_border = true,
 		allow_tearing = false,
 		col = {
@@ -59,6 +59,8 @@ hl.config({
 	},
 
 	render = {
-		direct_scanout = 1,
+		-- Disabled under AQ_NO_ATOMIC=1 (legacy DRM page-flip) on Intel i915,
+		-- where fullscreen video direct scanout can stall page flips to a black screen.
+		direct_scanout = 0,
 	},
 })

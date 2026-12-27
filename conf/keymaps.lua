@@ -4,8 +4,7 @@ local rep_lock = { repeating = true, locked = true }
 local lock_only = { locked = true }
 local lock_any_mod = { locked = true, ignore_mods = true }
 local lock_watch = { release = true, non_consuming = true, locked = true, ignore_mods = true }
-local lock_cmd =
-	"sh -c 'timeout 3 quickshell ipc call lockscreen lock || [ \"$(timeout 1 quickshell ipc call lockscreen isLocked 2>/dev/null)\" = \"true\" ] || pidof hyprlock >/dev/null || exec hyprlock --immediate-render'"
+local lock_cmd = "pidof hyprlock || hyprlock --immediate-render"
 
 -- Remember expanded scrolling columns per window, not globally.
 -- This state lasts for the current Hyprland session.
